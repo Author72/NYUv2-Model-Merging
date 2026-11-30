@@ -1,6 +1,7 @@
-# NYUv2 Model Merging Benchmark (STL / MTL / Encoder Weight Averaging)
+# Multi-Task Model Merging Benchmarks: NYUv2 and PASCAL-Context
 
-This is a compact PyTorch benchmark for three NYUv2 tasks:
+This is a compact PyTorch benchmark with a three-task NYUv2 configuration and
+a five-task PASCAL-Context configuration. The NYUv2 tasks are:
 
 - semantic segmentation (13 classes)
 - depth estimation
@@ -38,6 +39,63 @@ Download the preprocessed data linked from the LibMTL NYUv2 documentation:
 https://libmtl.readthedocs.io/en/latest/docs/user_guide/benchmark/nyuv2.html
 
 Do not mix this preprocessed format with the raw NYUv2 `.mat` files. The loader here is for the preprocessed `*.npy` version.
+
+### PASCAL-Context benchmark
+
+PASCAL-Context support uses the same five methods and the same checkpoint,
+calibration, oracle-head, output-KD, and intermediate-feature-KD protocol as
+NYUv2. The multi-task configuration has five tasks:
+
+| Task | Output | Primary metric |
+|---|---:|---|
+| Semantic segmentation | 21 classes | mIoU |
+| Human-part segmentation | 7 classes | mIoU |
+| Surface-normal estimation | 3 values per pixel | mean angular error |
+| Saliency estimation | 1 binary logit per pixel | mIoU |
+| Edge detection | 1 binary logit per pixel | F1 |
+
+The adapter keeps the three logical source components separate: original RGB
+images, context/semantic annotations, and the additional annotations required
+by multi-task learning. Benchmark-ready arrays may use this layout:
+
+```text
+/datasets/PASCAL-Context/
+├── train/
+│   ├── image/                        # original images, 0.npy, 1.npy, ...
+│   ├── context/                      # context labels mapped to 0..20
+│   └── annotations/
+│       ├── human_parts/              # labels mapped to 0..6
+│       ├── normal/                   # 3-channel surface normals
+│       ├── saliency/                 # 0/1 binary labels
+│       └── edge/                     # 0/1 binary labels
+└── val/
+    ├── image/
+    ├── context/
+    └── annotations/{human_parts,normal,saliency,edge}/
+```
+
+Common LibMTL aliases are accepted: `images/`, `label/` or `semantic/` for
+context labels, and flat `parts/`, `normal/`, `sal/`, or `edge/` folders.
+Indexed masks must already be mapped to the benchmark class IDs above. Ignore
+values may be `-1` or `255`; binary targets are thresholded at `0.5`.
+
+`/datasets/PASCAL-Context` is a virtual example path. This repository contains
+no PASCAL-Context downloader and all examples assume that an existing mounted
+copy is available there. Run the complete five-method, three-seed benchmark
+with:
+
+```bash
+SEEDS=8394,4197,9424 \
+GPU_MEMORY_LIMIT_GB=9.5 \
+bash run_pascal_three_seed.sh \
+  /datasets/PASCAL-Context \
+  ./runs_pascal_context_three_seed_100ep
+```
+
+The PASCAL run reports one primary metric for each of the five tasks and
+computes Δm% as the mean signed relative improvement over STL across those five
+metrics. Per-task IoU, pixel accuracy, edge F1/IoU, and normal median angular
+error remain in `benchmark_task_results.csv`.
 
 ## 2. NVIDIA Linux Environment
 

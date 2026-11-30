@@ -19,10 +19,16 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from nyuv2_dataset import NYUv2
-from models import NYUModel, ResNet50Encoder, TASK_CHANNELS
+from benchmark_config import DATASET_SPECS, NYUV2_SPEC, get_dataset_spec
+from dataset_registry import make_dataset
+from models import MultiTaskModel, ResNet50Encoder
 
-TASKS = ["segmentation", "depth", "normal"]
+TASKS = list(NYUV2_SPEC.tasks)
+ALL_TASKS = sorted({
+    task
+    for spec in DATASET_SPECS.values()
+    for task in spec.tasks
+})
 
 def set_seed(seed):
     random.seed(seed)
@@ -48,6 +54,9 @@ def task_loss(task, pred, target):
     if task == "segmentation":
         return F.cross_entropy(pred, target.long(), ignore_index=-1)
 
+    if task == "human_parts":
+        return F.cross_entropy(pred, target.long(), ignore_index=-1)
+
     if task == "depth":
         # target shape Bx1xHxW; zero depth denotes invalid pixels.
         mask = (target.sum(dim=1, keepdim=True) != 0).float()
@@ -62,6 +71,15 @@ def task_loss(task, pred, target):
         cosine = (pred * target).sum(dim=1, keepdim=True)
         return ((1.0 - cosine) * mask).sum() / denom
 
+    if task in ("saliency", "edge"):
+        target = target.float()
+        valid = target >= 0
+        if not valid.any():
+            return pred.sum() * 0.0
+        return F.binary_cross_entropy_with_logits(
+            pred[valid], target[valid]
+        )
+
     raise ValueError(task)
 
 @torch.inference_mode()
@@ -73,10 +91,13 @@ def evaluate(model, loader, tasks, device, use_amp=False):
     loss_sums = {t: 0.0 for t in tasks}
     n_batches = 0
 
-    # Segmentation confusion matrix.
     # Keep histogram-style metric accumulation on CPU. This avoids relying on
     # sparse MPS operator coverage and keeps metric results identical per device.
-    conf = torch.zeros(13, 13, dtype=torch.float64)
+    class_confusions = {}
+    binary_counts = {
+        task: {"tp": 0, "fp": 0, "fn": 0, "tn": 0}
+        for task in tasks if task in ("saliency", "edge")
+    }
     depth_abs_sum = 0.0
     depth_rel_sum = 0.0
     depth_count = 0
@@ -102,12 +123,34 @@ def evaluate(model, loader, tasks, device, use_amp=False):
             loss_sums[task] += task_loss(task, preds[task], targets[task]).item()
         n_batches += 1
 
-        if "segmentation" in tasks:
-            gt = targets["segmentation"].long()
-            pr = preds["segmentation"].argmax(dim=1)
-            valid = (gt >= 0) & (gt < 13)
-            inds = 13 * gt[valid] + pr[valid]
-            conf += torch.bincount(inds, minlength=169).reshape(13, 13).double()
+        for task in ("segmentation", "human_parts"):
+            if task not in tasks:
+                continue
+            num_classes = preds[task].shape[1]
+            gt = targets[task].long()
+            pr = preds[task].argmax(dim=1)
+            valid = (gt >= 0) & (gt < num_classes)
+            if task not in class_confusions:
+                class_confusions[task] = torch.zeros(
+                    num_classes, num_classes, dtype=torch.float64
+                )
+            inds = num_classes * gt[valid] + pr[valid]
+            class_confusions[task] += torch.bincount(
+                inds, minlength=num_classes * num_classes
+            ).reshape(num_classes, num_classes).double()
+
+        for task in ("saliency", "edge"):
+            if task not in tasks:
+                continue
+            gt = targets[task].float()
+            valid = (gt[:, 0] >= 0) if gt.ndim == 4 else (gt >= 0)
+            prediction = preds[task][:, 0] > 0
+            target = (gt[:, 0] > 0) if gt.ndim == 4 else (gt > 0)
+            counts = binary_counts[task]
+            counts["tp"] += int((prediction[valid] & target[valid]).sum().item())
+            counts["fp"] += int((prediction[valid] & ~target[valid]).sum().item())
+            counts["fn"] += int((~prediction[valid] & target[valid]).sum().item())
+            counts["tn"] += int((~prediction[valid] & ~target[valid]).sum().item())
 
         if "depth" in tasks:
             gt = targets["depth"]
@@ -135,12 +178,22 @@ def evaluate(model, loader, tasks, device, use_amp=False):
 
     result = {"loss_" + t: loss_sums[t] / max(n_batches, 1) for t in tasks}
 
-    if "segmentation" in tasks:
+    for task, conf in class_confusions.items():
+        prefix = "seg" if task == "segmentation" else task
         diag = conf.diag()
         denom = conf.sum(1) + conf.sum(0) - diag
         iou = diag / denom.clamp_min(1.0)
-        result["seg_mIoU"] = iou.mean().item()
-        result["seg_pixAcc"] = (diag.sum() / conf.sum().clamp_min(1.0)).item()
+        result[f"{prefix}_mIoU"] = iou.mean().item()
+        result[f"{prefix}_pixAcc"] = (
+            diag.sum() / conf.sum().clamp_min(1.0)
+        ).item()
+
+    for task, counts in binary_counts.items():
+        tp, fp, fn, tn = (counts[key] for key in ("tp", "fp", "fn", "tn"))
+        total = tp + fp + fn + tn
+        result[f"{task}_mIoU"] = tp / max(tp + fp + fn, 1)
+        result[f"{task}_pixAcc"] = (tp + tn) / max(total, 1)
+        result[f"{task}_f1"] = 2 * tp / max(2 * tp + fp + fn, 1)
 
     if "depth" in tasks:
         result["depth_abs_err"] = depth_abs_sum / max(depth_count, 1)
@@ -161,8 +214,15 @@ def evaluate(model, loader, tasks, device, use_amp=False):
 
 def main():
     p = argparse.ArgumentParser()
+    p.add_argument(
+        "--dataset", choices=sorted(DATASET_SPECS), default="nyuv2",
+        help="Benchmark data and task configuration.",
+    )
     p.add_argument("--mode", choices=["stl", "mtl"], required=True)
-    p.add_argument("--task", choices=TASKS, default=None, help="Required for STL.")
+    p.add_argument(
+        "--task", choices=ALL_TASKS, default=None,
+        help="Required for STL; must belong to the selected dataset.",
+    )
     p.add_argument("--data_root", required=True)
     p.add_argument("--out_dir", default="./runs")
     p.add_argument(
@@ -207,8 +267,14 @@ def main():
     p.add_argument("--pretrained", action=argparse.BooleanOptionalAction, default=True)
     args = p.parse_args()
 
+    spec = get_dataset_spec(args.dataset)
     if args.mode == "stl" and args.task is None:
         p.error("--task is required when --mode stl")
+    if args.mode == "stl" and args.task not in spec.tasks:
+        p.error(
+            f"--task {args.task} is not part of {spec.display_name}; "
+            f"choose one of {', '.join(spec.tasks)}"
+        )
 
     set_seed(args.seed)
     device = configure_device(
@@ -235,13 +301,13 @@ def main():
             f"val={len(val_indices)} from {args.split_manifest}"
         )
 
-    train_set = NYUv2(
-        args.data_root, "train",
+    train_set = make_dataset(
+        args.dataset, args.data_root, "train",
         image_normalization=args.image_normalization,
         indices=train_indices,
     )
-    val_set = NYUv2(
-        args.data_root, "val",
+    val_set = make_dataset(
+        args.dataset, args.data_root, "val",
         image_normalization=args.image_normalization,
         indices=val_indices,
     )
@@ -264,8 +330,12 @@ def main():
 
     # Build/reuse a single common initialization for every run.
     init_state = get_init_encoder(args.out_dir, args.pretrained)
-    tasks = TASKS if args.mode == "mtl" else [args.task]
-    model = NYUModel(tasks, pretrained_encoder=False)
+    tasks = list(spec.tasks) if args.mode == "mtl" else [args.task]
+    model = MultiTaskModel(
+        tasks,
+        pretrained_encoder=False,
+        task_channels=spec.task_channels,
+    )
     model.encoder.load_state_dict(init_state, strict=True)
     model.to(device)
 
@@ -341,6 +411,7 @@ def main():
         checkpoint = {
             "model": model.state_dict(),
             "tasks": tasks,
+            "dataset": args.dataset,
             "epoch": epoch,
             "seed": args.seed,
             "val_metrics": val_metrics,

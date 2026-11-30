@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from aggregate_results import read_csv
+from benchmark_config import DATASET_SPECS, get_dataset_spec
 from benchmark_metrics import METHOD_ORDER
 
 
@@ -101,13 +102,21 @@ def run_stage(
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--dataset", choices=sorted(DATASET_SPECS), default="nyuv2"
+    )
     parser.add_argument("--data_root", required=True)
     parser.add_argument("--output_root", required=True)
     parser.add_argument("--seeds", required=True, type=parse_seeds)
     parser.add_argument(
-        "--split_manifest",
-        default=str(PROJECT_ROOT / "splits/nyuv2_seed0_10pct.json"),
+        "--split_manifest", default=None,
+        help=(
+            "Optional split JSON. If omitted, NYUv2 uses the checked-in seed-0 "
+            "manifest and other datasets use output_root/calibration_split.json."
+        ),
     )
+    parser.add_argument("--split_seed", type=int, default=0)
+    parser.add_argument("--calibration_fraction", type=float, default=0.10)
     parser.add_argument("--init_encoder", default=None)
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--distill_epochs", type=int, default=100)
@@ -153,28 +162,60 @@ def main():
     )
     args = parser.parse_args()
 
+    spec = get_dataset_spec(args.dataset)
+    tasks = list(spec.tasks)
     if args.epochs < 1 or args.distill_epochs < 1:
         parser.error("Epoch budgets must be positive")
     if args.val_every < 1:
         parser.error("--val_every must be positive")
+    if not 0.0 < args.calibration_fraction < 0.5:
+        parser.error("--calibration_fraction must be between 0 and 0.5")
 
     data_root = Path(args.data_root).expanduser().resolve()
     output_root = Path(args.output_root).expanduser().resolve()
-    split_manifest = Path(args.split_manifest).expanduser().resolve()
-    if not data_root.is_dir():
-        parser.error(f"Data root does not exist: {data_root}")
-    if not split_manifest.is_file():
-        parser.error(f"Split manifest does not exist: {split_manifest}")
+    if args.split_manifest:
+        split_manifest = Path(args.split_manifest).expanduser().resolve()
+    elif args.dataset == "nyuv2":
+        split_manifest = (PROJECT_ROOT / "splits/nyuv2_seed0_10pct.json").resolve()
+    else:
+        split_manifest = output_root / "calibration_split.json"
 
-    output_root.mkdir(parents=True, exist_ok=True)
+    if not args.dry_run:
+        if not data_root.is_dir():
+            parser.error(f"Data root does not exist: {data_root}")
+        output_root.mkdir(parents=True, exist_ok=True)
+        if not split_manifest.is_file():
+            split_manifest.parent.mkdir(parents=True, exist_ok=True)
+            split_command = [
+                sys.executable,
+                str(PROJECT_ROOT / "make_calibration_split.py"),
+                "--data_root", str(data_root),
+                "--out", str(split_manifest),
+                "--fraction", str(args.calibration_fraction),
+                "--seed", str(args.split_seed),
+            ]
+            print(
+                f"[suite] create split manifest: {' '.join(split_command)}",
+                flush=True,
+            )
+            subprocess.run(split_command, cwd=PROJECT_ROOT, check=True)
+        if not split_manifest.is_file():
+            parser.error(f"Split manifest was not created: {split_manifest}")
+
     manifest = {
-        "dataset": "NYUv2",
+        "dataset": spec.display_name,
+        "dataset_key": spec.key,
         "data_root": str(data_root),
         "split_manifest": str(split_manifest),
+        "split_seed": args.split_seed,
+        "calibration_fraction": args.calibration_fraction,
         "seeds": args.seeds,
         "seed_selection": "randomly sampled from 1..9999 with secrets.SystemRandom",
         "epochs": args.epochs,
         "distill_epochs": args.distill_epochs,
+        "tasks": tasks,
+        "task_channels": dict(spec.task_channels),
+        "primary_metrics": list(spec.primary_metrics),
         "methods": list(METHOD_ORDER),
         "batch_size": args.batch_size,
         "learning_rate": args.lr,
@@ -192,10 +233,11 @@ def main():
             "KD for EncoderAvg+IntermediateKD+OutputKD."
         ),
     }
-    (output_root / "experiment_manifest.json").write_text(
-        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    if not args.dry_run:
+        (output_root / "experiment_manifest.json").write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
 
     env = os.environ.copy()
     env.update({
@@ -212,6 +254,7 @@ def main():
     amp_flag = "--amp" if args.amp else "--no-amp"
 
     common_train = [
+        "--dataset", args.dataset,
         "--data_root", str(data_root),
         "--epochs", str(args.epochs),
         "--batch_size", str(args.batch_size),
@@ -231,16 +274,17 @@ def main():
         seed_dir = output_root / f"seed_{seed}"
         logs_dir = seed_dir / "logs"
         marker_dir = seed_dir / ".completed"
-        logs_dir.mkdir(parents=True, exist_ok=True)
-        marker_dir.mkdir(parents=True, exist_ok=True)
-        seed_dir.mkdir(parents=True, exist_ok=True)
+        if not args.dry_run:
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            marker_dir.mkdir(parents=True, exist_ok=True)
+            seed_dir.mkdir(parents=True, exist_ok=True)
 
         if args.init_encoder:
             source = Path(args.init_encoder).expanduser().resolve()
             if not source.is_file():
                 parser.error(f"Initial encoder does not exist: {source}")
             destination = seed_dir / "init_encoder.pth"
-            if not destination.exists():
+            if not args.dry_run and not destination.exists():
                 shutil.copy2(source, destination)
 
         seed_common = [
@@ -248,150 +292,154 @@ def main():
             "--out_dir", str(seed_dir),
             "--seed", str(seed),
         ]
-        stage_outputs = {
-            "01_stl_segmentation": [
-                seed_dir / "stl_segmentation" / "best.pth",
+        stage_outputs = {}
+        stages = []
+        for index, task in enumerate(tasks, start=1):
+            stage_name = f"{index:02d}_stl_{task}"
+            stage_outputs[stage_name] = [
+                seed_dir / ("stl_" + task) / "best.pth",
+            ]
+            stages.append((
+                stage_name,
+                "train.py",
+                ["--mode", "stl", "--task", task, *seed_common],
+            ))
+
+        mtl_stage = f"{len(tasks) + 1:02d}_mtl"
+        stage_outputs[mtl_stage] = [seed_dir / "mtl" / "best.pth"]
+        stages.append((
+            mtl_stage,
+            "train.py",
+            ["--mode", "mtl", *seed_common],
+        ))
+
+        average_stage = f"{len(tasks) + 2:02d}_encoder_average"
+        stage_outputs[average_stage] = [seed_dir / "merged_average.pth"]
+        stages.append((
+            average_stage,
+            "merge_average.py",
+            [
+                "--dataset", args.dataset,
+                "--run_dir", str(seed_dir),
+                "--out", str(seed_dir / "merged_average.pth"),
             ],
-            "02_stl_depth": [
-                seed_dir / "stl_depth" / "best.pth",
-            ],
-            "03_stl_normal": [
-                seed_dir / "stl_normal" / "best.pth",
-            ],
-            "04_mtl": [
-                seed_dir / "mtl" / "best.pth",
-            ],
-            "05_encoder_average": [
-                seed_dir / "merged_average.pth",
-            ],
-            "06_output_distillation": [
-                seed_dir / "merged_output_distilled.pth",
-            ],
-            "07_intermediate_output_distillation": [
-                seed_dir / "merged_intermediate_distilled.pth",
-            ],
-            "08_evaluate_five_methods": [
-                seed_dir / "benchmark_results.csv",
-            ],
+        ))
+
+        zero_supervision_args = []
+        supervision_flags = {
+            "segmentation": "--seg_sup_weight",
+            "human_parts": "--human_parts_sup_weight",
+            "depth": "--depth_sup_weight",
+            "normal": "--normal_sup_weight",
+            "saliency": "--saliency_sup_weight",
+            "edge": "--edge_sup_weight",
         }
-        stages = [
-            (
-                "01_stl_segmentation",
-                "train.py",
-                ["--mode", "stl", "--task", "segmentation", *seed_common],
-            ),
-            (
-                "02_stl_depth",
-                "train.py",
-                ["--mode", "stl", "--task", "depth", *seed_common],
-            ),
-            (
-                "03_stl_normal",
-                "train.py",
-                ["--mode", "stl", "--task", "normal", *seed_common],
-            ),
-            (
-                "04_mtl",
-                "train.py",
-                ["--mode", "mtl", *seed_common],
-            ),
-            (
-                "05_encoder_average",
-                "merge_average.py",
-                [
-                    "--run_dir", str(seed_dir),
-                    "--out", str(seed_dir / "merged_average.pth"),
-                ],
-            ),
-            (
-                "06_output_distillation",
-                "distill_heads.py",
-                [
-                    "--data_root", str(data_root),
-                    "--run_dir", str(seed_dir),
-                    "--split_manifest", str(split_manifest),
-                    "--merged", str(seed_dir / "merged_average.pth"),
-                    "--out", str(seed_dir / "merged_output_distilled.pth"),
-                    "--epochs", str(args.distill_epochs),
-                    "--batch_size", str(args.batch_size),
-                    "--lr", str(args.distill_lr),
-                    "--weight_decay", str(args.weight_decay),
-                    "--train_scope", "heads",
-                    "--no-recalibrate_bn",
-                    "--seg_sup_weight", "0",
-                    "--depth_sup_weight", "0",
-                    "--normal_sup_weight", "0",
-                    "--method_name",
-                    "encoder_average_output_distillation",
-                    "--workers", str(args.workers),
-                    "--device", args.device,
-                    "--cpu_threads", str(args.cpu_threads),
-                    "--gpu_memory_fraction", str(args.gpu_memory_fraction),
-                    "--image_normalization", args.image_normalization,
-                    "--seed", str(seed),
-                    "--val_every", str(args.val_every),
-                    amp_flag,
-                ],
-            ),
-            (
-                "07_intermediate_output_distillation",
-                "distill_heads.py",
-                [
-                    "--data_root", str(data_root),
-                    "--run_dir", str(seed_dir),
-                    "--split_manifest", str(split_manifest),
-                    "--merged", str(seed_dir / "merged_average.pth"),
-                    "--out",
-                    str(seed_dir / "merged_intermediate_distilled.pth"),
-                    "--epochs", str(args.distill_epochs),
-                    "--batch_size", str(args.batch_size),
-                    "--lr", str(args.distill_lr),
-                    "--weight_decay", str(args.weight_decay),
-                    "--train_scope", "encoder_heads",
-                    "--encoder_layers", "layer3,layer4",
-                    "--encoder_lr", str(args.encoder_distill_lr),
-                    "--intermediate_weight", str(args.intermediate_weight),
-                    "--no-recalibrate_bn",
-                    "--seg_sup_weight", "0",
-                    "--depth_sup_weight", "0",
-                    "--normal_sup_weight", "0",
-                    "--method_name",
-                    "encoder_average_intermediate_output_distillation",
-                    "--workers", str(args.workers),
-                    "--device", args.device,
-                    "--cpu_threads", str(args.cpu_threads),
-                    "--gpu_memory_fraction", str(args.gpu_memory_fraction),
-                    "--image_normalization", args.image_normalization,
-                    "--seed", str(seed),
-                    "--val_every", str(args.val_every),
-                    amp_flag,
-                ],
-            ),
-            (
-                "08_evaluate_five_methods",
-                "evaluate.py",
-                [
-                    "--data_root", str(data_root),
-                    "--run_dir", str(seed_dir),
-                    "--merged", str(seed_dir / "merged_average.pth"),
-                    "--output_distilled",
-                    str(seed_dir / "merged_output_distilled.pth"),
-                    "--intermediate_distilled",
-                    str(seed_dir / "merged_intermediate_distilled.pth"),
-                    "--batch_size", str(args.eval_batch_size),
-                    "--workers", str(args.workers),
-                    "--device", args.device,
-                    "--cpu_threads", str(args.cpu_threads),
-                    "--gpu_memory_fraction", str(args.gpu_memory_fraction),
-                    "--image_normalization", args.image_normalization,
-                    "--amp" if args.amp else "--no-amp",
-                    "--seed", str(seed),
-                    "--csv", str(seed_dir / "benchmark_results.csv"),
-                    "--task_csv",
-                    str(seed_dir / "benchmark_task_results.csv"),
-                ],
-            ),
+        for task in tasks:
+            zero_supervision_args.extend([supervision_flags[task], "0"])
+
+        output_stage = f"{len(tasks) + 3:02d}_output_distillation"
+        stage_outputs[output_stage] = [
+            seed_dir / "merged_output_distilled.pth"
         ]
+        stages.append((
+            output_stage,
+            "distill_heads.py",
+            [
+                "--dataset", args.dataset,
+                "--data_root", str(data_root),
+                "--run_dir", str(seed_dir),
+                "--split_manifest", str(split_manifest),
+                "--merged", str(seed_dir / "merged_average.pth"),
+                "--out", str(seed_dir / "merged_output_distilled.pth"),
+                "--epochs", str(args.distill_epochs),
+                "--batch_size", str(args.batch_size),
+                "--lr", str(args.distill_lr),
+                "--weight_decay", str(args.weight_decay),
+                "--train_scope", "heads",
+                "--no-recalibrate_bn",
+                *zero_supervision_args,
+                "--method_name",
+                "encoder_average_output_distillation",
+                "--workers", str(args.workers),
+                "--device", args.device,
+                "--cpu_threads", str(args.cpu_threads),
+                "--gpu_memory_fraction", str(args.gpu_memory_fraction),
+                "--image_normalization", args.image_normalization,
+                "--seed", str(seed),
+                "--val_every", str(args.val_every),
+                amp_flag,
+            ],
+        ))
+
+        intermediate_stage = (
+            f"{len(tasks) + 4:02d}_intermediate_output_distillation"
+        )
+        stage_outputs[intermediate_stage] = [
+            seed_dir / "merged_intermediate_distilled.pth"
+        ]
+        stages.append((
+            intermediate_stage,
+            "distill_heads.py",
+            [
+                "--dataset", args.dataset,
+                "--data_root", str(data_root),
+                "--run_dir", str(seed_dir),
+                "--split_manifest", str(split_manifest),
+                "--merged", str(seed_dir / "merged_average.pth"),
+                "--out",
+                str(seed_dir / "merged_intermediate_distilled.pth"),
+                "--epochs", str(args.distill_epochs),
+                "--batch_size", str(args.batch_size),
+                "--lr", str(args.distill_lr),
+                "--weight_decay", str(args.weight_decay),
+                "--train_scope", "encoder_heads",
+                "--encoder_layers", "layer3,layer4",
+                "--encoder_lr", str(args.encoder_distill_lr),
+                "--intermediate_weight", str(args.intermediate_weight),
+                "--no-recalibrate_bn",
+                *zero_supervision_args,
+                "--method_name",
+                "encoder_average_intermediate_output_distillation",
+                "--workers", str(args.workers),
+                "--device", args.device,
+                "--cpu_threads", str(args.cpu_threads),
+                "--gpu_memory_fraction", str(args.gpu_memory_fraction),
+                "--image_normalization", args.image_normalization,
+                "--seed", str(seed),
+                "--val_every", str(args.val_every),
+                amp_flag,
+            ],
+        ))
+
+        evaluation_stage = f"{len(tasks) + 5:02d}_evaluate_five_methods"
+        stage_outputs[evaluation_stage] = [
+            seed_dir / "benchmark_results.csv"
+        ]
+        stages.append((
+            evaluation_stage,
+            "evaluate.py",
+            [
+                "--dataset", args.dataset,
+                "--data_root", str(data_root),
+                "--run_dir", str(seed_dir),
+                "--merged", str(seed_dir / "merged_average.pth"),
+                "--output_distilled",
+                str(seed_dir / "merged_output_distilled.pth"),
+                "--intermediate_distilled",
+                str(seed_dir / "merged_intermediate_distilled.pth"),
+                "--batch_size", str(args.eval_batch_size),
+                "--workers", str(args.workers),
+                "--device", args.device,
+                "--cpu_threads", str(args.cpu_threads),
+                "--gpu_memory_fraction", str(args.gpu_memory_fraction),
+                "--image_normalization", args.image_normalization,
+                amp_flag,
+                "--seed", str(seed),
+                "--csv", str(seed_dir / "benchmark_results.csv"),
+                "--task_csv",
+                str(seed_dir / "benchmark_task_results.csv"),
+            ],
+        ))
 
         for stage_name, script, stage_args in stages:
             if args.dry_run:
@@ -417,7 +465,7 @@ def main():
 
     for seed in args.seeds:
         result_path = output_root / f"seed_{seed}" / "benchmark_results.csv"
-        result = read_csv(result_path)
+        result = read_csv(result_path, dataset=args.dataset)
         missing = set(METHOD_ORDER) - set(result)
         if missing:
             raise RuntimeError(
@@ -425,12 +473,13 @@ def main():
             )
 
     aggregate_args = [
+        "--dataset", args.dataset,
         "--run_root", str(output_root),
         "--seeds", ",".join(str(seed) for seed in args.seeds),
         "--epochs", str(args.epochs),
     ]
     run_stage(
-        "09_aggregate_results",
+        f"{len(tasks) + 6:02d}_aggregate_results",
         "aggregate_results.py",
         aggregate_args,
         output_root / "logs",

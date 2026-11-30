@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-DATA_ROOT=${1:?Usage: bash run_nvidia_three_seed.sh /absolute/path/to/nyuv2 [output_root]}
+DATA_ROOT=${1:?Usage: [DATASET=nyuv2|pascal_context] bash run_nvidia_three_seed.sh /absolute/path/to/dataset [output_root]}
 OUTPUT_ROOT=${2:-./runs_nvidia_three_seed_100ep}
+DATASET=${DATASET:-nyuv2}
 PYTHON_BIN=${PYTHON_BIN:-python}
 SEEDS=${SEEDS:-8394,4197,9424}
 EPOCHS=${EPOCHS:-100}
@@ -49,6 +50,7 @@ if [ -n "$GPU_MEMORY_LIMIT_GB" ]; then
 fi
 
 COMMON=(
+  --dataset "$DATASET"
   --data_root "$DATA_ROOT"
   --output_root "$OUTPUT_ROOT"
   --seeds "$SEEDS"
@@ -71,6 +73,6 @@ if [ "$REUSE_EXISTING" = "1" ]; then
   COMMON+=(--reuse_existing_checkpoints)
 fi
 
-echo "[nvidia] seeds=$SEEDS batch=$BATCH_SIZE lr=$LR workers=$WORKERS gpu_memory_limit=${GPU_MEMORY_LIMIT_GB:-unset}GB gpu_memory_fraction=$GPU_MEMORY_FRACTION"
+echo "[nvidia] dataset=$DATASET seeds=$SEEDS batch=$BATCH_SIZE lr=$LR workers=$WORKERS gpu_memory_limit=${GPU_MEMORY_LIMIT_GB:-unset}GB gpu_memory_fraction=$GPU_MEMORY_FRACTION"
 echo "[nvidia] CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-all}; output=$OUTPUT_ROOT"
 "$PYTHON_BIN" run_three_seed_benchmark.py "${COMMON[@]}"

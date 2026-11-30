@@ -87,13 +87,17 @@ class TaskHead(nn.Module):
         x = self.refine(self.aspp(x))
         return F.interpolate(x, size=output_size, mode="bilinear", align_corners=True)
 
-class NYUModel(nn.Module):
-    def __init__(self, tasks, pretrained_encoder=False):
+class MultiTaskModel(nn.Module):
+    def __init__(self, tasks, pretrained_encoder=False, task_channels=None):
         super().__init__()
         self.tasks = list(tasks)
+        task_channels = TASK_CHANNELS if task_channels is None else task_channels
+        missing = set(self.tasks) - set(task_channels)
+        if missing:
+            raise ValueError(f"No output channel count for tasks: {sorted(missing)}")
         self.encoder = ResNet50Encoder(pretrained=pretrained_encoder)
         self.heads = nn.ModuleDict({
-            task: TaskHead(2048, TASK_CHANNELS[task]) for task in self.tasks
+            task: TaskHead(2048, task_channels[task]) for task in self.tasks
         })
 
     def forward(self, image):
@@ -112,3 +116,7 @@ class NYUModel(nn.Module):
             for task in self.tasks
         }
         return predictions, intermediates
+
+
+# Preserve the original public name for existing NYUv2 scripts and checkpoints.
+NYUModel = MultiTaskModel

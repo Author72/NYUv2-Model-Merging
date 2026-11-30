@@ -1,48 +1,40 @@
 import math
 
-
-PRIMARY_METRICS = (
-    "seg_mIoU",
-    "seg_pixAcc",
-    "depth_abs_err",
-    "depth_rel_err",
-    "normal_mean",
-    "normal_median",
+from benchmark_config import (
+    METHOD_ORDER,
+    NYUV2_SPEC,
+    PASCAL_CONTEXT_SPEC,
 )
+
+
+PRIMARY_METRICS = NYUV2_SPEC.primary_metrics
+PASCAL_CONTEXT_PRIMARY_METRICS = PASCAL_CONTEXT_SPEC.primary_metrics
 
 # Direction used when comparing every metric with the STL baseline.
 # Positive signed improvement means that the method is better.
-METRIC_DIRECTIONS = {
-    "seg_mIoU": 1.0,
-    "seg_pixAcc": 1.0,
-    "depth_abs_err": -1.0,
-    "depth_rel_err": -1.0,
-    "normal_mean": -1.0,
-    "normal_median": -1.0,
-}
-
-METHOD_ORDER = (
-    "STL",
-    "MTL",
-    "EncoderAvg",
-    "EncoderAvg+OutputKD",
-    "EncoderAvg+IntermediateKD+OutputKD",
-)
+METRIC_DIRECTIONS = dict(NYUV2_SPEC.metric_directions)
 
 
-def relative_improvement_pct(current, baseline, metric):
+def relative_improvement_pct(current, baseline, metric, directions=None):
     """Relative improvement where larger is always better."""
     if baseline == 0:
         return math.nan
-    direction = METRIC_DIRECTIONS[metric]
+    directions = METRIC_DIRECTIONS if directions is None else directions
+    direction = directions[metric]
     return direction * (current - baseline) / abs(baseline) * 100.0
 
 
-def delta_m_pct(metrics, stl_metrics):
-    """Mean relative improvement over STL across all six reported metrics."""
+def delta_m_pct(metrics, stl_metrics, metric_names=None, directions=None):
+    """Mean relative improvement over STL across the primary metrics."""
+    metric_names = PRIMARY_METRICS if metric_names is None else metric_names
     values = [
-        relative_improvement_pct(metrics[metric], stl_metrics[metric], metric)
-        for metric in PRIMARY_METRICS
+        relative_improvement_pct(
+            metrics[metric],
+            stl_metrics[metric],
+            metric,
+            directions=directions,
+        )
+        for metric in metric_names
     ]
     finite = [value for value in values if math.isfinite(value)]
     return sum(finite) / len(finite) if finite else math.nan

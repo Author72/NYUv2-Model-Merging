@@ -5,12 +5,25 @@ import math
 import statistics
 from pathlib import Path
 
-from benchmark_metrics import METHOD_ORDER, PRIMARY_METRICS
+from benchmark_config import DATASET_SPECS, get_dataset_spec
+from benchmark_metrics import METHOD_ORDER
 
 
-PERCENT_METRICS = {
-    "seg_mIoU",
-    "seg_pixAcc",
+METRIC_LABELS = {
+    "seg_mIoU": "Seg mIoU",
+    "seg_pixAcc": "Seg Pix Acc",
+    "depth_abs_err": "Depth Abs",
+    "depth_rel_err": "Depth Rel",
+    "normal_mean": "Normal Mean",
+    "normal_median": "Normal Median",
+    "human_parts_mIoU": "Parts mIoU",
+    "human_parts_pixAcc": "Parts Pix Acc",
+    "saliency_mIoU": "Saliency mIoU",
+    "saliency_pixAcc": "Saliency Pix Acc",
+    "edge_mIoU": "Edge mIoU",
+    "edge_pixAcc": "Edge Pix Acc",
+    "edge_f1": "Edge F1",
+    "delta_m_pct": "Δm%",
 }
 
 
@@ -23,7 +36,8 @@ def parse_seeds(value):
     return seeds
 
 
-def read_csv(path):
+def read_csv(path, dataset="nyuv2"):
+    spec = get_dataset_spec(dataset)
     with path.open(newline="", encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle))
     if not rows:
@@ -40,7 +54,7 @@ def read_csv(path):
         if method not in METHOD_ORDER:
             continue
         result[method] = {
-            metric: float(row[metric]) for metric in PRIMARY_METRICS
+            metric: float(row[metric]) for metric in spec.primary_metrics
         }
         result[method]["delta_m_pct"] = float(row["delta_m_pct"])
     return result
@@ -53,7 +67,11 @@ def mean_std(values):
 
 
 def format_value(metric, mean, std):
-    if metric in PERCENT_METRICS:
+    if (
+        metric.endswith("mIoU")
+        or metric.endswith("pixAcc")
+        or metric.endswith("_f1")
+    ):
         mean *= 100.0
         std *= 100.0
         return f"{mean:.2f} ± {std:.2f}%"
@@ -62,40 +80,26 @@ def format_value(metric, mean, std):
     return f"{mean:.4f} ± {std:.4f}"
 
 
-def markdown_report(aggregate, seeds, epochs, methods):
+def markdown_report(aggregate, seeds, epochs, methods, spec):
+    metric_labels = (*spec.primary_metrics, "delta_m_pct")
     headers = [
         "Method",
-        "Seg mIoU",
-        "Seg Pix Acc",
-        "Depth Abs",
-        "Depth Rel",
-        "Normal Mean",
-        "Normal Median",
-        "Δm%",
+        *(METRIC_LABELS.get(metric, metric) for metric in metric_labels),
     ]
     lines = [
-        "# NYUv2 Five-Method Benchmark",
+        f"# {spec.display_name} Five-Method Benchmark",
         "",
         f"- Training seeds: `{', '.join(str(seed) for seed in seeds)}`",
         f"- Epoch budget: `{epochs}` for each trained method",
         "- Values are mean ± sample standard deviation across seeds.",
         (
-            "- Δm% is the mean relative improvement over STL across all "
-            "six metrics; positive values are better."
+            "- Δm% is the mean relative improvement over STL across the "
+            "primary metrics; positive values are better."
         ),
         "",
         "| " + " | ".join(headers) + " |",
         "|" + "|".join(["---"] + ["---:"] * (len(headers) - 1)) + "|",
     ]
-    metric_labels = (
-        "seg_mIoU",
-        "seg_pixAcc",
-        "depth_abs_err",
-        "depth_rel_err",
-        "normal_mean",
-        "normal_median",
-        "delta_m_pct",
-    )
     for method in methods:
         cells = [method]
         for metric in metric_labels:
@@ -104,8 +108,9 @@ def markdown_report(aggregate, seeds, epochs, methods):
         lines.append("| " + " | ".join(cells) + " |")
     lines.extend([
         "",
-        "Higher is better for segmentation metrics and Δm%; lower is better "
-        "for depth errors and normal angular errors.",
+        "Higher is better for mIoU metrics and Δm%; lower is better for "
+        "normal angular error. Per-task pixel accuracy, both binary task "
+        "metrics, and normal median are retained in the diagnostic CSV.",
         "",
     ])
     return "\n".join(lines)
@@ -113,6 +118,9 @@ def markdown_report(aggregate, seeds, epochs, methods):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--dataset", choices=sorted(DATASET_SPECS), default="nyuv2"
+    )
     parser.add_argument("--run_root", required=True)
     parser.add_argument("--seeds", required=True, type=parse_seeds)
     parser.add_argument("--epochs", type=int, default=100)
@@ -121,18 +129,19 @@ def main():
     parser.add_argument("--markdown", default=None)
     args = parser.parse_args()
 
+    spec = get_dataset_spec(args.dataset)
     run_root = Path(args.run_root)
     seed_results = {}
     for seed in args.seeds:
         path = run_root / f"seed_{seed}" / "benchmark_results.csv"
         if not path.is_file():
             raise FileNotFoundError(path)
-        seed_results[seed] = read_csv(path)
+        seed_results[seed] = read_csv(path, dataset=args.dataset)
 
     aggregate = {}
     for method in METHOD_ORDER:
         aggregate[method] = {}
-        for metric in (*PRIMARY_METRICS, "delta_m_pct"):
+        for metric in (*spec.primary_metrics, "delta_m_pct"):
             values = [
                 seed_results[seed][method][metric] for seed in args.seeds
             ]
@@ -149,7 +158,7 @@ def main():
     for path in (csv_path, json_path, markdown_path, seed_csv_path):
         path.parent.mkdir(parents=True, exist_ok=True)
 
-    metric_columns = (*PRIMARY_METRICS, "delta_m_pct")
+    metric_columns = (*spec.primary_metrics, "delta_m_pct")
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
         fieldnames = ["method", "n_seeds"]
         for metric in metric_columns:
@@ -177,12 +186,14 @@ def main():
                 })
 
     payload = {
-        "dataset": "NYUv2",
+        "dataset": spec.display_name,
+        "dataset_key": spec.key,
         "seeds": args.seeds,
         "epochs": args.epochs,
+        "tasks": list(spec.tasks),
         "delta_m_definition": (
-            "Mean relative improvement over STL across the six reported "
-            "metrics, with sign normalized so positive is better."
+            "Mean relative improvement over STL across the primary metrics, "
+            "with sign normalized so positive is better."
         ),
         "metrics": list(metric_columns),
         "results": {
@@ -202,7 +213,7 @@ def main():
     )
     markdown_path.write_text(
         markdown_report(
-            aggregate, args.seeds, args.epochs, METHOD_ORDER
+            aggregate, args.seeds, args.epochs, METHOD_ORDER, spec
         ),
         encoding="utf-8",
     )

@@ -16,6 +16,17 @@ def npy_indices(path):
     return indices
 
 
+def image_directory(split_root):
+    for name in ("image", "images"):
+        path = split_root / name
+        if path.is_dir():
+            return path
+    raise FileNotFoundError(
+        f"Missing image directory under {split_root}; "
+        "expected image/ or images/"
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data_root", required=True)
@@ -34,8 +45,8 @@ def main():
         )
 
     root = Path(args.data_root)
-    train_indices = npy_indices(root / "train" / "image")
-    val_indices = npy_indices(root / "val" / "image")
+    train_indices = npy_indices(image_directory(root / "train"))
+    val_indices = npy_indices(image_directory(root / "val"))
     shuffled = list(train_indices)
     random.Random(args.seed).shuffle(shuffled)
     calibration_count = max(1, round(len(train_indices) * args.fraction))
