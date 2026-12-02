@@ -68,6 +68,7 @@ def main():
         default="imagenet",
         help="Must match the normalization used during training."
     )
+    parser.add_argument("--image_size", type=int, default=512)
     parser.add_argument(
         "--amp", action=argparse.BooleanOptionalAction, default=True,
         help="Use FP16 autocast on CUDA or MPS."
@@ -97,6 +98,8 @@ def main():
         args.data_root,
         "val",
         image_normalization=args.image_normalization,
+        image_size=args.image_size,
+        tasks=tasks,
     )
     loader_options = {}
     if args.workers > 0:

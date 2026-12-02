@@ -14,14 +14,20 @@ def make_dataset(
     split="train",
     image_normalization="imagenet",
     indices=None,
+    image_size=None,
+    tasks=None,
 ):
     try:
         dataset_class = DATASET_CLASSES[dataset_name]
     except KeyError as exc:
         raise ValueError(f"Unknown dataset: {dataset_name}") from exc
-    return dataset_class(
-        root,
-        split=split,
-        image_normalization=image_normalization,
-        indices=indices,
-    )
+    dataset_kwargs = {
+        "split": split,
+        "image_normalization": image_normalization,
+        "indices": indices,
+    }
+    if dataset_name == "pascal_context" and image_size is not None:
+        dataset_kwargs["image_size"] = image_size
+    if dataset_name == "pascal_context" and tasks is not None:
+        dataset_kwargs["tasks"] = tasks
+    return dataset_class(root, **dataset_kwargs)

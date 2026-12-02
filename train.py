@@ -253,6 +253,10 @@ def main():
         help="Normalize RGB input for the ImageNet-pretrained encoder."
     )
     p.add_argument(
+        "--image_size", type=int, default=512,
+        help="Square image size for raw PASCAL-Context; NYUv2 keeps its native size."
+    )
+    p.add_argument(
         "--amp", action=argparse.BooleanOptionalAction, default=True,
         help="Use FP16 autocast and CUDA GradScaler on NVIDIA GPUs."
     )
@@ -275,6 +279,7 @@ def main():
             f"--task {args.task} is not part of {spec.display_name}; "
             f"choose one of {', '.join(spec.tasks)}"
         )
+    tasks = list(spec.tasks) if args.mode == "mtl" else [args.task]
 
     set_seed(args.seed)
     device = configure_device(
@@ -305,11 +310,15 @@ def main():
         args.dataset, args.data_root, "train",
         image_normalization=args.image_normalization,
         indices=train_indices,
+        image_size=args.image_size,
+        tasks=tasks,
     )
     val_set = make_dataset(
         args.dataset, args.data_root, "val",
         image_normalization=args.image_normalization,
         indices=val_indices,
+        image_size=args.image_size,
+        tasks=tasks,
     )
     loader_options = {}
     if args.workers > 0:
@@ -330,7 +339,6 @@ def main():
 
     # Build/reuse a single common initialization for every run.
     init_state = get_init_encoder(args.out_dir, args.pretrained)
-    tasks = list(spec.tasks) if args.mode == "mtl" else [args.task]
     model = MultiTaskModel(
         tasks,
         pretrained_encoder=False,

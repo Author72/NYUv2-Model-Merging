@@ -10,6 +10,7 @@ EPOCHS=${EPOCHS:-100}
 DISTILL_EPOCHS=${DISTILL_EPOCHS:-100}
 BATCH_SIZE=${BATCH_SIZE:-4}
 EVAL_BATCH_SIZE=${EVAL_BATCH_SIZE:-8}
+IMAGE_SIZE=${IMAGE_SIZE:-512}
 WORKERS=${WORKERS:-4}
 CPU_THREADS=${CPU_THREADS:-8}
 GPU_MEMORY_FRACTION=${GPU_MEMORY_FRACTION:-0.90}
@@ -58,6 +59,7 @@ COMMON=(
   --distill_epochs "$DISTILL_EPOCHS"
   --batch_size "$BATCH_SIZE"
   --eval_batch_size "$EVAL_BATCH_SIZE"
+  --image_size "$IMAGE_SIZE"
   --lr "$LR"
   --workers "$WORKERS"
   --cpu_threads "$CPU_THREADS"
@@ -73,6 +75,6 @@ if [ "$REUSE_EXISTING" = "1" ]; then
   COMMON+=(--reuse_existing_checkpoints)
 fi
 
-echo "[nvidia] dataset=$DATASET seeds=$SEEDS batch=$BATCH_SIZE lr=$LR workers=$WORKERS gpu_memory_limit=${GPU_MEMORY_LIMIT_GB:-unset}GB gpu_memory_fraction=$GPU_MEMORY_FRACTION"
+echo "[nvidia] dataset=$DATASET seeds=$SEEDS batch=$BATCH_SIZE image_size=$IMAGE_SIZE lr=$LR workers=$WORKERS gpu_memory_limit=${GPU_MEMORY_LIMIT_GB:-unset}GB gpu_memory_fraction=$GPU_MEMORY_FRACTION"
 echo "[nvidia] CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-all}; output=$OUTPUT_ROOT"
 "$PYTHON_BIN" run_three_seed_benchmark.py "${COMMON[@]}"

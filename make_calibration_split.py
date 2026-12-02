@@ -4,6 +4,12 @@ import os
 import random
 from pathlib import Path
 
+from benchmark_config import DATASET_SPECS
+from pascal_context_dataset import (
+    read_pascal_context_split,
+    resolve_pascal_context_root,
+)
+
 
 def npy_indices(path):
     indices = sorted(
@@ -29,6 +35,9 @@ def image_directory(split_root):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--dataset", choices=sorted(DATASET_SPECS), default="nyuv2"
+    )
     parser.add_argument("--data_root", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--fraction", type=float, default=0.10)
@@ -45,8 +54,13 @@ def main():
         )
 
     root = Path(args.data_root)
-    train_indices = npy_indices(image_directory(root / "train"))
-    val_indices = npy_indices(image_directory(root / "val"))
+    if args.dataset == "pascal_context":
+        raw_root = resolve_pascal_context_root(root)
+        train_indices = read_pascal_context_split(raw_root, "train")
+        val_indices = read_pascal_context_split(raw_root, "val")
+    else:
+        train_indices = npy_indices(image_directory(root / "train"))
+        val_indices = npy_indices(image_directory(root / "val"))
     shuffled = list(train_indices)
     random.Random(args.seed).shuffle(shuffled)
     calibration_count = max(1, round(len(train_indices) * args.fraction))
@@ -57,6 +71,7 @@ def main():
     payload = {
         "seed": args.seed,
         "fraction": args.fraction,
+        "dataset": args.dataset,
         "train_pool": train_pool,
         "calibration": calibration,
         "val": val_indices,

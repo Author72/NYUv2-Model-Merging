@@ -54,41 +54,51 @@ NYUv2. The multi-task configuration has five tasks:
 | Saliency estimation | 1 binary logit per pixel | mIoU |
 | Edge detection | 1 binary logit per pixel | F1 |
 
-The adapter keeps the three logical source components separate: original RGB
-images, context/semantic annotations, and the additional annotations required
-by multi-task learning. Benchmark-ready arrays may use this layout:
+The adapter reads the original `PASCAL_MT` release directly. The three logical
+source components remain separate: original VOC2010 RGB images,
+context/semantic annotations, and the additional annotations required by
+multi-task learning:
 
 ```text
-/datasets/PASCAL-Context/
-├── train/
-│   ├── image/                        # original images, 0.npy, 1.npy, ...
-│   ├── context/                      # context labels mapped to 0..20
-│   └── annotations/
-│       ├── human_parts/              # labels mapped to 0..6
-│       ├── normal/                   # 3-channel surface normals
-│       ├── saliency/                 # 0/1 binary labels
-│       └── edge/                     # 0/1 binary labels
-└── val/
-    ├── image/
-    ├── context/
-    └── annotations/{human_parts,normal,saliency,edge}/
+/path/to/pascal_context/
+├── PASCAL_MT/
+│   ├── JPEGImages/                   # VOC2010 original images
+│   ├── pascal-context/trainval/      # Context LabelMap MAT files
+│   ├── human_parts/                  # PASCAL-part MAT annotations
+│   ├── semseg/{VOC12,pascal-context}/
+│   ├── normals_distill/              # encoded normal PNG files
+│   ├── sal_distill/                  # saliency score PNG files
+│   └── ImageSets/Context/{train,val}.txt
+└── VOCdevkit/VOC2010/
 ```
 
-Common LibMTL aliases are accepted: `images/`, `label/` or `semantic/` for
-context labels, and flat `parts/`, `normal/`, `sal/`, or `edge/` folders.
-Indexed masks must already be mapped to the benchmark class IDs above. Ignore
-values may be `-1` or `255`; binary targets are thresholded at `0.5`.
+The loader accepts `--data_root` pointing to either `pascal_context` or its
+`PASCAL_MT` subdirectory. It applies the ATSMT label protocol:
 
-`/datasets/PASCAL-Context` is a virtual example path. This repository contains
-no PASCAL-Context downloader and all examples assume that an existing mounted
-copy is available there. Run the complete five-method, three-seed benchmark
-with:
+- semantic segmentation uses VOC12 PNGs when available, otherwise the mapped
+  PASCAL-Context PNG; `255` becomes ignore;
+- human-part MAT masks are aggregated into background plus six foreground
+  classes; images without annotated human parts are ignored for that task;
+- normals are decoded as `RGB / 127.5 - 1`, masked to ATSMT's valid Context
+  classes, resized, and normalized;
+- saliency is thresholded at `0.5`;
+- edge targets use the ATSMT Laplacian-plus-thinning rule on the Context
+  `LabelMap`.
+
+Raw images are resized to a configurable square resolution, `512` by default.
+Set `--image_size` to change it. The standard Context split has 4,998 training
+images and 5,105 validation images. The calibration manifest is generated from
+the training split using image names rather than numeric `.npy` indices.
+
+Run the complete five-method, three-seed benchmark with:
 
 ```bash
+export DATA_ROOT=/path/to/pascal_context
+
 SEEDS=8394,4197,9424 \
 GPU_MEMORY_LIMIT_GB=9.5 \
 bash run_pascal_three_seed.sh \
-  /datasets/PASCAL-Context \
+  "$DATA_ROOT" \
   ./runs_pascal_context_three_seed_100ep
 ```
 

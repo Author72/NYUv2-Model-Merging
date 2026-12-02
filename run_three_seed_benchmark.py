@@ -143,6 +143,10 @@ def main():
         default="imagenet",
     )
     parser.add_argument(
+        "--image_size", type=int, default=512,
+        help="Square input size for raw PASCAL-Context; ignored by NYUv2."
+    )
+    parser.add_argument(
         "--amp", action=argparse.BooleanOptionalAction, default=True
     )
     parser.add_argument(
@@ -189,6 +193,7 @@ def main():
             split_command = [
                 sys.executable,
                 str(PROJECT_ROOT / "make_calibration_split.py"),
+                "--dataset", args.dataset,
                 "--data_root", str(data_root),
                 "--out", str(split_manifest),
                 "--fraction", str(args.calibration_fraction),
@@ -263,6 +268,7 @@ def main():
         "--cpu_threads", str(args.cpu_threads),
         "--gpu_memory_fraction", str(args.gpu_memory_fraction),
         "--image_normalization", args.image_normalization,
+        "--image_size", str(args.image_size),
         "--val_every", str(args.val_every),
         "--lr", str(args.lr),
         "--weight_decay", str(args.weight_decay),
@@ -365,6 +371,7 @@ def main():
                 "--cpu_threads", str(args.cpu_threads),
                 "--gpu_memory_fraction", str(args.gpu_memory_fraction),
                 "--image_normalization", args.image_normalization,
+                "--image_size", str(args.image_size),
                 "--seed", str(seed),
                 "--val_every", str(args.val_every),
                 amp_flag,
@@ -405,6 +412,7 @@ def main():
                 "--cpu_threads", str(args.cpu_threads),
                 "--gpu_memory_fraction", str(args.gpu_memory_fraction),
                 "--image_normalization", args.image_normalization,
+                "--image_size", str(args.image_size),
                 "--seed", str(seed),
                 "--val_every", str(args.val_every),
                 amp_flag,
@@ -433,6 +441,7 @@ def main():
                 "--cpu_threads", str(args.cpu_threads),
                 "--gpu_memory_fraction", str(args.gpu_memory_fraction),
                 "--image_normalization", args.image_normalization,
+                "--image_size", str(args.image_size),
                 amp_flag,
                 "--seed", str(seed),
                 "--csv", str(seed_dir / "benchmark_results.csv"),

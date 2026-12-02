@@ -118,12 +118,14 @@ def check_checkpoint_config(checkpoint, dataset, normalization, path):
 def cache_calibration_data(
     data_root, dataset_name, calibration_indices, teacher_paths, tasks,
     task_channels, normalization, device, batch_size, use_amp,
-    cache_intermediates=False
+    image_size=None, cache_intermediates=False
 ):
     dataset = make_dataset(
         dataset_name, data_root, "train",
         image_normalization=normalization,
         indices=calibration_indices,
+        image_size=image_size,
+        tasks=tasks,
     )
     images = []
     targets = {task: [] for task in tasks}
@@ -376,6 +378,7 @@ def main():
         "--image_normalization", choices=["imagenet", "none"],
         default="imagenet"
     )
+    parser.add_argument("--image_size", type=int, default=512)
     parser.add_argument(
         "--amp", action=argparse.BooleanOptionalAction, default=True
     )
@@ -457,7 +460,7 @@ def main():
     dataset = cache_calibration_data(
         args.data_root, args.dataset, calibration_indices, teacher_paths,
         tasks, task_channels, args.image_normalization, device,
-        args.batch_size, use_amp,
+        args.batch_size, use_amp, image_size=args.image_size,
         cache_intermediates=args.train_scope == "encoder_heads",
     )
     if args.recalibrate_bn:
@@ -481,6 +484,8 @@ def main():
         args.dataset, args.data_root, "val",
         image_normalization=args.image_normalization,
         indices=split["val"],
+        image_size=args.image_size,
+        tasks=tasks,
     )
     val_loader = DataLoader(
         val_dataset, batch_size=args.batch_size, shuffle=False,
