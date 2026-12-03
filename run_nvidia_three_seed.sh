@@ -16,6 +16,8 @@ GPU_MEMORY_LIMIT_GB=${GPU_MEMORY_LIMIT_GB:-9.5}
 REUSE_EXISTING=${REUSE_EXISTING:-0}
 LR=${LR:-2e-4}
 INIT_ENCODER=${INIT_ENCODER:-}
+BACKBONE=${BACKBONE:-resnet50}
+PRETRAINED=${PRETRAINED:-1}
 
 export OMP_NUM_THREADS="$CPU_THREADS"
 export MKL_NUM_THREADS="$CPU_THREADS"
@@ -52,6 +54,7 @@ COMMON=(
   --data_root "$DATA_ROOT"
   --output_root "$OUTPUT_ROOT"
   --seeds "$SEEDS"
+  --backbone "$BACKBONE"
   --epochs "$EPOCHS"
   --distill_epochs "$DISTILL_EPOCHS"
   --batch_size "$BATCH_SIZE"
@@ -70,7 +73,12 @@ fi
 if [ "$REUSE_EXISTING" = "1" ]; then
   COMMON+=(--reuse_existing_checkpoints)
 fi
+if [ "$PRETRAINED" = "0" ]; then
+  COMMON+=(--no-pretrained)
+else
+  COMMON+=(--pretrained)
+fi
 
-echo "[nvidia] seeds=$SEEDS batch=$BATCH_SIZE lr=$LR workers=$WORKERS gpu_memory_limit=${GPU_MEMORY_LIMIT_GB:-unset}GB gpu_memory_fraction=$GPU_MEMORY_FRACTION"
+echo "[nvidia] backbone=$BACKBONE pretrained=$PRETRAINED seeds=$SEEDS batch=$BATCH_SIZE lr=$LR workers=$WORKERS gpu_memory_limit=${GPU_MEMORY_LIMIT_GB:-unset}GB gpu_memory_fraction=$GPU_MEMORY_FRACTION"
 echo "[nvidia] CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-all}; output=$OUTPUT_ROOT"
 "$PYTHON_BIN" run_three_seed_benchmark.py "${COMMON[@]}"

@@ -70,7 +70,10 @@ def load_teacher(path, task, device):
     checkpoint = load_checkpoint(path)
     if checkpoint.get("tasks") != [task]:
         raise ValueError(f"{path} is not a {task} STL checkpoint")
-    model = NYUModel([task], pretrained_encoder=False)
+    backbone = checkpoint.get("config", {}).get("backbone", "resnet50")
+    model = NYUModel(
+        [task], pretrained_encoder=False, backbone=backbone
+    )
     model.load_state_dict(checkpoint["model"], strict=True)
     return model.to(device).eval(), checkpoint
 
@@ -79,23 +82,33 @@ def load_merged_student(path, device):
     checkpoint = load_checkpoint(path)
     if checkpoint.get("tasks") != TASKS:
         raise ValueError(f"{path} does not contain all three tasks")
-    model = NYUModel(TASKS, pretrained_encoder=False)
+    backbone = checkpoint.get("config", {}).get("backbone", "resnet50")
+    model = NYUModel(
+        TASKS, pretrained_encoder=False, backbone=backbone
+    )
     model.load_state_dict(checkpoint["model"], strict=True)
     return model.to(device), checkpoint
 
 
-def check_normalization(checkpoint, expected, path):
-    actual = checkpoint.get("config", {}).get("image_normalization", "none")
-    if actual != expected:
+def check_compatibility(checkpoint, expected_norm, expected_backbone, path):
+    config = checkpoint.get("config", {})
+    actual_norm = config.get("image_normalization", "none")
+    if actual_norm != expected_norm:
         raise ValueError(
-            f"{path} was trained with image_normalization={actual}, "
-            f"but distillation uses {expected}"
+            f"{path} was trained with image_normalization={actual_norm}, "
+            f"but distillation uses {expected_norm}"
+        )
+    actual_backbone = config.get("backbone", "resnet50")
+    if actual_backbone != expected_backbone:
+        raise ValueError(
+            f"{path} uses backbone={actual_backbone}, but the merged "
+            f"student uses backbone={expected_backbone}"
         )
 
 
 def cache_calibration_data(
     data_root, calibration_indices, teacher_paths, normalization,
-    device, batch_size, use_amp, cache_intermediates=False
+    backbone, device, batch_size, use_amp, cache_intermediates=False
 ):
     dataset = NYUv2(
         data_root, "train",
@@ -115,7 +128,9 @@ def cache_calibration_data(
     for task in TASKS:
         print(f"[teacher] caching {task} outputs on {len(images)} images")
         teacher, checkpoint = load_teacher(teacher_paths[task], task, device)
-        check_normalization(checkpoint, normalization, teacher_paths[task])
+        check_compatibility(
+            checkpoint, normalization, backbone, teacher_paths[task]
+        )
         task_outputs = []
         task_intermediates = {"layer3": [], "layer4": []}
         with torch.inference_mode():
@@ -372,7 +387,15 @@ def main():
         task: os.path.join(args.run_dir, "stl_" + task, "best.pth")
         for task in TASKS
     }
-    student, _ = load_merged_student(merged_path, device)
+    student, student_checkpoint = load_merged_student(merged_path, device)
+    student_config = student_checkpoint.get("config", {})
+    student_backbone = student_config.get("backbone", "resnet50")
+    check_compatibility(
+        student_checkpoint,
+        args.image_normalization,
+        student_backbone,
+        merged_path,
+    )
     encoder_layers = [
         layer.strip() for layer in args.encoder_layers.split(",")
         if layer.strip()
@@ -391,7 +414,8 @@ def main():
 
     dataset = cache_calibration_data(
         args.data_root, calibration_indices, teacher_paths,
-        args.image_normalization, device, args.batch_size, use_amp,
+        args.image_normalization, student_backbone, device,
+        args.batch_size, use_amp,
         cache_intermediates=args.train_scope == "encoder_heads",
     )
     if args.recalibrate_bn:
@@ -551,13 +575,15 @@ def main():
         print(f"[distill] validation={metrics}")
         if objective < best_objective:
             best_objective = objective
+            output_config = dict(vars(args))
+            output_config["backbone"] = student_backbone
             checkpoint = {
                 "model": student.state_dict(),
                 "tasks": TASKS,
                 "method": method_name,
                 "epoch": epoch,
                 "val_metrics": metrics,
-                "config": vars(args),
+                "config": output_config,
                 "source_checkpoints": teacher_paths,
                 "merged_checkpoint": merged_path,
                 "split_manifest": args.split_manifest,

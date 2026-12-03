@@ -1,4 +1,4 @@
-# NYUv2 Model Merging Benchmark (STL / MTL / Encoder Weight Averaging)
+# NYUv2 Model Merging Benchmark (ResNet-50 / HRNet-W18)
 
 This is a compact PyTorch benchmark for three NYUv2 tasks:
 
@@ -83,9 +83,13 @@ usually using a CPU-only wheel or `CUDA_VISIBLE_DEVICES` is misconfigured.
   the default execution mode.
 
 The first run downloads ImageNet-pretrained ResNet-50 weights if they are not
-already cached. If the server has no network access, use `--no-pretrained` in
-every training command; the script creates and reuses one common random encoder
-initialization.
+already cached. HRNet-W18 uses the official ImageNet checkpoint and caches it
+under the PyTorch hub directory. If the server has no network access, download
+the `HRNet_W18_C_pretrained.pth` asset from the
+[official HRNet release](https://github.com/HRNet/HRNet-Image-Classification/releases/tag/PretrainedWeights),
+set `HRNET_W18_WEIGHTS_PATH`, or use
+`--no-pretrained` in every training command. The script creates and reuses one
+common random encoder initialization within each backbone run.
 
 ## 3. Quick CUDA smoke test
 
@@ -111,6 +115,25 @@ distillation, and encoder averaging plus layer3/layer4 intermediate-feature
 and output distillation. All trained methods use the same 100-epoch budget,
 the same 10% calibration split, and the same ImageNet-pretrained encoder
 initialization.
+
+The default backbone is ResNet-50. To run the identical five-method experiment
+with HRNet-W18, use the same command with `BACKBONE=hrnet_w18` and a separate
+output directory:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 \
+BACKBONE=hrnet_w18 \
+SEEDS=8394,4197,9424 \
+GPU_MEMORY_LIMIT_GB=9.5 \
+bash run_nvidia_three_seed.sh \
+  /data/nyuv2 ./runs_hrnet_w18_three_seed_100ep
+```
+
+For the direct Python runner, pass `--backbone hrnet_w18`. Keep the epoch
+budget, split, optimizer, loss weights, calibration set, and distillation
+settings equal to the ResNet-50 run. Both encoders produce a stride-16 shared
+feature; HRNet's four branches are projected and fused to 256 channels so the
+same ASPP task heads and downstream methods are used.
 
 | Reported method | Implementation |
 |---|---|
@@ -293,7 +316,7 @@ Outputs:
 
 ```text
 runs/
-├── init_encoder.pth
+├── init_encoder.pth                 # ResNet-50; HRNet uses init_encoder_hrnet_w18.pth
 ├── stl_segmentation/best.pth
 ├── stl_depth/best.pth
 ├── stl_normal/best.pth
@@ -330,6 +353,8 @@ when teacher predictions are available but labels are limited.
 Useful environment variables:
 
 ```bash
+BACKBONE=hrnet_w18 \
+PRETRAINED=1 \
 CALIBRATION_FRACTION=0.10 \
 DISTILL_EPOCHS=100 \
 DISTILL_LR=1e-3 \
@@ -397,6 +422,16 @@ Train MTL:
 python train.py --mode mtl --data_root /path/to/nyuv2 --out_dir ./runs --epochs 100 --batch_size 8 --workers 4 --device cuda
 ```
 
+For any individual command, add `--backbone hrnet_w18` and use a separate
+`--out_dir`. The merge, distillation, and evaluation commands do not need a
+backbone flag because they restore it from the checkpoint:
+
+```bash
+python train.py --mode mtl --backbone hrnet_w18 \
+  --data_root /path/to/nyuv2 --out_dir ./runs_hrnet_w18 \
+  --epochs 100 --batch_size 8 --workers 4 --device cuda
+```
+
 Merge and evaluate:
 
 ```bash
@@ -408,9 +443,14 @@ python evaluate.py --data_root /path/to/nyuv2 --run_dir ./runs \
 
 ## 6. Important implementation details
 
-- The encoder is torchvision ResNet-50 with output stride 16 (dilated final stage).
+- `--backbone resnet50` selects torchvision ResNet-50 with output stride 16
+  (dilated final stage), while `--backbone hrnet_w18` selects HRNet-W18 with
+  its four branches fused to a 256-channel stride-16 feature.
 - Each task has its own ASPP-based head.
-- All runs reuse `runs/init_encoder.pth`, so STL and MTL start from the same encoder weights.
+- All runs of one backbone reuse the same initial encoder checkpoint, so STL
+  and MTL start from identical encoder weights. ResNet-50 uses
+  `runs/init_encoder.pth`; HRNet-W18 uses
+  `runs/init_encoder_hrnet_w18.pth`.
 - The STL experts are trained independently after initialization.
 - MTL optimizes the arithmetic mean of the three task losses.
 - CUDA and MPS use FP16 autocast; segmentation/depth/normal reductions remain
@@ -433,6 +473,9 @@ python evaluate.py --data_root /path/to/nyuv2 --run_dir ./runs \
 - `evaluate.py --output_distilled ...` adds `EncoderAvg+OutputKD`.
 - `evaluate.py --intermediate_distilled ...` adds
   `EncoderAvg+IntermediateKD+OutputKD`.
+- Checkpoints record the selected backbone. Evaluation, merging, and
+  distillation rebuild the matching architecture automatically. Do not mix
+  ResNet-50 and HRNet-W18 checkpoints in the same run directory.
 
 ## 7. Research caveats (read before reporting results)
 
@@ -444,6 +487,10 @@ This is a **reproducible first baseline implementation**, not a claim of exact n
 4. This first implementation keeps task-specific heads from their own experts. Therefore the method is accurately named **Encoder Weight Averaging + Expert Heads**, not full-model parameter averaging.
 5. Run at least three random seeds for final results. Keep data split, augmentation, optimizer, epoch budget, and evaluation code identical across methods.
 6. Do not use validation labels for training. The `val` split is used only for model selection and reporting.
+7. The HRNet-W18 comparison uses the official W18-C stage definition and
+   ImageNet weights, but adapts its four branches to one 256-channel stride-16
+   feature so that the ResNet-50 ASPP heads and merging protocol remain
+   unchanged. Report this fusion adapter when comparing backbone results.
 
 ## 8. Metrics
 

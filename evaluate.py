@@ -22,7 +22,11 @@ from benchmark_metrics import (
 
 def load_model(path, tasks, device):
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
-    model = NYUModel(tasks, pretrained_encoder=False)
+    config = ckpt.get("config", {})
+    backbone = config.get("backbone", "resnet50")
+    model = NYUModel(
+        tasks, pretrained_encoder=False, backbone=backbone
+    )
     model.load_state_dict(ckpt["model"], strict=True)
     return model.to(device), ckpt
 

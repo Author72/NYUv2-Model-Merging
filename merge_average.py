@@ -24,11 +24,14 @@ def main():
         if ckpts[task].get("tasks") != [task]:
             raise RuntimeError(f"{path} is not a {task} STL checkpoint")
 
-    common_config = ckpts[TASKS[0]].get("config", {})
+    common_config = dict(ckpts[TASKS[0]].get("config", {}))
+    common_config.setdefault("backbone", "resnet50")
+    backbone = common_config["backbone"]
     for task in TASKS[1:]:
         config = ckpts[task].get("config", {})
-        for key in ("image_normalization",):
-            if config.get(key) != common_config.get(key):
+        for key in ("image_normalization", "backbone"):
+            expected = common_config.get(key)
+            if config.get(key, expected) != expected:
                 raise RuntimeError(
                     f"Checkpoint configuration mismatch for {key}: {task}"
                 )
@@ -61,7 +64,9 @@ def main():
         for key in head_keys:
             merged_state[key] = state[key]
 
-    model = NYUModel(TASKS, pretrained_encoder=False)
+    model = NYUModel(
+        TASKS, pretrained_encoder=False, backbone=backbone
+    )
     missing, unexpected = model.load_state_dict(merged_state, strict=False)
     if unexpected:
         raise RuntimeError(f"Unexpected keys when assembling merged model: {unexpected}")

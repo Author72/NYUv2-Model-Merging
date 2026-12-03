@@ -9,6 +9,7 @@ from pathlib import Path
 
 from aggregate_results import read_csv
 from benchmark_metrics import METHOD_ORDER
+from models import BACKBONE_CHOICES, encoder_init_filename
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -105,6 +106,9 @@ def main():
     parser.add_argument("--output_root", required=True)
     parser.add_argument("--seeds", required=True, type=parse_seeds)
     parser.add_argument(
+        "--backbone", choices=BACKBONE_CHOICES, default="resnet50"
+    )
+    parser.add_argument(
         "--split_manifest",
         default=str(PROJECT_ROOT / "splits/nyuv2_seed0_10pct.json"),
     )
@@ -137,6 +141,9 @@ def main():
         "--amp", action=argparse.BooleanOptionalAction, default=True
     )
     parser.add_argument(
+        "--pretrained", action=argparse.BooleanOptionalAction, default=True
+    )
+    parser.add_argument(
         "--resume", action=argparse.BooleanOptionalAction, default=True
     )
     parser.add_argument(
@@ -167,11 +174,22 @@ def main():
         parser.error(f"Split manifest does not exist: {split_manifest}")
 
     output_root.mkdir(parents=True, exist_ok=True)
+    manifest_path = output_root / "experiment_manifest.json"
+    if not args.dry_run and manifest_path.is_file():
+        previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+        previous_backbone = previous.get("backbone", "resnet50")
+        if previous_backbone != args.backbone:
+            parser.error(
+                f"Output root was created for backbone={previous_backbone}; "
+                f"use a separate --output_root for {args.backbone}"
+            )
     manifest = {
         "dataset": "NYUv2",
         "data_root": str(data_root),
         "split_manifest": str(split_manifest),
         "seeds": args.seeds,
+        "backbone": args.backbone,
+        "pretrained": args.pretrained,
         "seed_selection": "randomly sampled from 1..9999 with secrets.SystemRandom",
         "epochs": args.epochs,
         "distill_epochs": args.distill_epochs,
@@ -192,10 +210,11 @@ def main():
             "KD for EncoderAvg+IntermediateKD+OutputKD."
         ),
     }
-    (output_root / "experiment_manifest.json").write_text(
-        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    if not args.dry_run:
+        manifest_path.write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
 
     env = os.environ.copy()
     env.update({
@@ -210,8 +229,10 @@ def main():
         "NUMEXPR_NUM_THREADS": str(args.cpu_threads),
     })
     amp_flag = "--amp" if args.amp else "--no-amp"
+    pretrained_flag = "--pretrained" if args.pretrained else "--no-pretrained"
 
     common_train = [
+        "--backbone", args.backbone,
         "--data_root", str(data_root),
         "--epochs", str(args.epochs),
         "--batch_size", str(args.batch_size),
@@ -224,6 +245,7 @@ def main():
         "--lr", str(args.lr),
         "--weight_decay", str(args.weight_decay),
         "--split_manifest", str(split_manifest),
+        pretrained_flag,
         amp_flag,
     ]
 
@@ -239,7 +261,7 @@ def main():
             source = Path(args.init_encoder).expanduser().resolve()
             if not source.is_file():
                 parser.error(f"Initial encoder does not exist: {source}")
-            destination = seed_dir / "init_encoder.pth"
+            destination = seed_dir / encoder_init_filename(args.backbone)
             if not destination.exists():
                 shutil.copy2(source, destination)
 

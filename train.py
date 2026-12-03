@@ -20,7 +20,13 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from nyuv2_dataset import NYUv2
-from models import NYUModel, ResNet50Encoder, TASK_CHANNELS
+from models import (
+    BACKBONE_CHOICES,
+    NYUModel,
+    TASK_CHANNELS,
+    build_encoder,
+    encoder_init_filename,
+)
 
 TASKS = ["segmentation", "depth", "normal"]
 
@@ -30,16 +36,24 @@ def set_seed(seed):
     torch.manual_seed(seed)
     seed_device(seed)
 
-def get_init_encoder(out_dir, pretrained):
+def get_init_encoder(out_dir, pretrained, backbone):
     """
     Creates one common encoder initialization and reuses it for every STL/MTL run.
     This also makes --no-pretrained runs start from exactly the same random weights.
     """
     os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, "init_encoder.pth")
+    path = os.path.join(out_dir, encoder_init_filename(backbone))
+    encoder = build_encoder(backbone=backbone, pretrained=pretrained)
     if os.path.exists(path):
-        return torch.load(path, map_location="cpu", weights_only=True)
-    encoder = ResNet50Encoder(pretrained=pretrained)
+        state = torch.load(path, map_location="cpu", weights_only=True)
+        try:
+            encoder.load_state_dict(state, strict=True)
+        except RuntimeError as error:
+            raise RuntimeError(
+                f"Initial encoder checkpoint {path} does not match "
+                f"backbone={backbone}."
+            ) from error
+        return state
     state = encoder.state_dict()
     torch.save(state, path)
     return state
@@ -163,6 +177,10 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--mode", choices=["stl", "mtl"], required=True)
     p.add_argument("--task", choices=TASKS, default=None, help="Required for STL.")
+    p.add_argument(
+        "--backbone", choices=BACKBONE_CHOICES, default="resnet50",
+        help="Shared image encoder. HRNet-W18 uses a stride-16 fused output."
+    )
     p.add_argument("--data_root", required=True)
     p.add_argument("--out_dir", default="./runs")
     p.add_argument(
@@ -219,7 +237,8 @@ def main():
     use_amp = args.amp and device.type in ("cuda", "mps")
     print(
         f"[resource] device={device}; workers={args.workers}; "
-        f"batch_size={args.batch_size}; amp={use_amp}; val_every={args.val_every}"
+        f"batch_size={args.batch_size}; amp={use_amp}; "
+        f"backbone={args.backbone}; val_every={args.val_every}"
     )
     os.makedirs(args.out_dir, exist_ok=True)
 
@@ -263,9 +282,13 @@ def main():
     )
 
     # Build/reuse a single common initialization for every run.
-    init_state = get_init_encoder(args.out_dir, args.pretrained)
+    init_state = get_init_encoder(
+        args.out_dir, args.pretrained, args.backbone
+    )
     tasks = TASKS if args.mode == "mtl" else [args.task]
-    model = NYUModel(tasks, pretrained_encoder=False)
+    model = NYUModel(
+        tasks, pretrained_encoder=False, backbone=args.backbone
+    )
     model.encoder.load_state_dict(init_state, strict=True)
     model.to(device)
 

@@ -31,6 +31,8 @@ OUTPUT_DISTILL_LR=${OUTPUT_DISTILL_LR:-1e-3}
 INTERMEDIATE_DISTILL_EPOCHS=${INTERMEDIATE_DISTILL_EPOCHS:-$EPOCHS}
 INTERMEDIATE_WEIGHT=${INTERMEDIATE_WEIGHT:-0.2}
 ENCODER_DISTILL_LR=${ENCODER_DISTILL_LR:-1e-4}
+BACKBONE=${BACKBONE:-resnet50}
+PRETRAINED=${PRETRAINED:-1}
 
 export OMP_NUM_THREADS="$CPU_THREADS"
 export MKL_NUM_THREADS="$CPU_THREADS"
@@ -98,6 +100,11 @@ if [ "$AMP" = "0" ]; then
 else
   AMP_ARGS=(--amp)
 fi
+if [ "$PRETRAINED" = "0" ]; then
+  PRETRAINED_ARGS=(--no-pretrained)
+else
+  PRETRAINED_ARGS=(--pretrained)
+fi
 
 if [ -z "$SPLIT_MANIFEST" ]; then
   SPLIT_MANIFEST="$RUN_DIR/calibration_split.json"
@@ -110,14 +117,14 @@ else
   echo "[benchmark] reusing split manifest: $SPLIT_MANIFEST"
 fi
 
-COMMON=(--data_root "$DATA_ROOT" --out_dir "$RUN_DIR" --epochs "$EPOCHS" \
+COMMON=(--backbone "$BACKBONE" --data_root "$DATA_ROOT" --out_dir "$RUN_DIR" --epochs "$EPOCHS" \
         --batch_size "$BATCH_SIZE" --workers "$WORKERS" --device "$DEVICE" \
         --cpu_threads "$CPU_THREADS" --gpu_memory_fraction "$GPU_MEMORY_FRACTION" \
         --image_normalization "$IMAGE_NORMALIZATION" --val_every "$VAL_EVERY" \
         --lr "$LR" --split_manifest "$SPLIT_MANIFEST" --seed "$SEED" \
-        "${AMP_ARGS[@]}")
+        "${PRETRAINED_ARGS[@]}" "${AMP_ARGS[@]}")
 
-echo "[benchmark] device=$DEVICE normalization=$IMAGE_NORMALIZATION batch=$BATCH_SIZE workers=$WORKERS cpu_threads=$CPU_THREADS amp=$AMP val_every=$VAL_EVERY"
+echo "[benchmark] backbone=$BACKBONE device=$DEVICE normalization=$IMAGE_NORMALIZATION batch=$BATCH_SIZE workers=$WORKERS cpu_threads=$CPU_THREADS pretrained=$PRETRAINED amp=$AMP val_every=$VAL_EVERY"
 echo "[benchmark] tasks are strictly sequential; output=$RUN_DIR"
 
 run_benchmark "$PYTHON_BIN" train.py --mode stl --task segmentation "${COMMON[@]}"

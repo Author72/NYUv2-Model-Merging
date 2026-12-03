@@ -3,11 +3,14 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torchvision.models import resnet50, ResNet50_Weights
 
+from hrnet import HRNetW18Encoder
+
 TASK_CHANNELS = {
     "segmentation": 13,
     "depth": 1,
     "normal": 3,
 }
+BACKBONE_CHOICES = ("resnet50", "hrnet_w18")
 
 class ResNet50Encoder(nn.Module):
     """ImageNet ResNet-50 with output stride 16 (dilated layer4)."""
@@ -31,6 +34,23 @@ class ResNet50Encoder(nn.Module):
         if return_intermediate:
             return layer4, {"layer3": layer3, "layer4": layer4}
         return layer4
+
+
+def build_encoder(backbone="resnet50", pretrained=False):
+    if backbone == "resnet50":
+        return ResNet50Encoder(pretrained=pretrained)
+    if backbone == "hrnet_w18":
+        return HRNetW18Encoder(pretrained=pretrained)
+    raise ValueError(
+        f"Unknown backbone {backbone!r}; expected one of {BACKBONE_CHOICES}"
+    )
+
+
+def encoder_init_filename(backbone="resnet50"):
+    if backbone == "resnet50":
+        return "init_encoder.pth"
+    return f"init_encoder_{backbone}.pth"
+
 
 class ConvBNReLU(nn.Sequential):
     def __init__(self, in_ch, out_ch, kernel=3, padding=1, dilation=1):
@@ -88,12 +108,18 @@ class TaskHead(nn.Module):
         return F.interpolate(x, size=output_size, mode="bilinear", align_corners=True)
 
 class NYUModel(nn.Module):
-    def __init__(self, tasks, pretrained_encoder=False):
+    def __init__(
+        self, tasks, pretrained_encoder=False, backbone="resnet50"
+    ):
         super().__init__()
         self.tasks = list(tasks)
-        self.encoder = ResNet50Encoder(pretrained=pretrained_encoder)
+        self.backbone = backbone
+        self.encoder = build_encoder(
+            backbone=backbone, pretrained=pretrained_encoder
+        )
         self.heads = nn.ModuleDict({
-            task: TaskHead(2048, TASK_CHANNELS[task]) for task in self.tasks
+            task: TaskHead(self.encoder.out_channels, TASK_CHANNELS[task])
+            for task in self.tasks
         })
 
     def forward(self, image):
