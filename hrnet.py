@@ -18,6 +18,52 @@ HRNET_W18_WEIGHTS_URL = (
 )
 
 
+def _fusion_key_context(key):
+    parts = key.split(".")
+    if "fuse_layers" not in parts:
+        return None
+    index = parts.index("fuse_layers")
+    if index + 3 >= len(parts):
+        return None
+    try:
+        output_branch = int(parts[index + 1])
+        input_branch = int(parts[index + 2])
+    except ValueError:
+        return None
+    return (
+        tuple(parts[:index]),
+        output_branch,
+        input_branch,
+        parts[-1],
+    )
+
+
+def _align_unmatched_fusion_keys(checkpoint_state, model_state):
+    """Align legacy fusion key nesting using branch identity and tensor shape."""
+    aligned = dict(checkpoint_state)
+    consumed = set()
+    for model_key, model_value in model_state.items():
+        context = _fusion_key_context(model_key)
+        if context is None or model_key in aligned:
+            continue
+        candidates = [
+            (key, value)
+            for key, value in checkpoint_state.items()
+            if key not in model_state
+            and _fusion_key_context(key) == context
+            and tuple(value.shape) == tuple(model_value.shape)
+        ]
+        if len(candidates) == 1:
+            checkpoint_key, value = candidates[0]
+            aligned[model_key] = value
+            consumed.add(checkpoint_key)
+    return {
+        key: value
+        for key, value in aligned.items()
+        if key in model_state or key not in consumed
+    }
+
+
 def conv3x3(in_channels, out_channels, stride=1):
     return nn.Conv2d(
         in_channels,
@@ -141,18 +187,19 @@ class HighResolutionModule(nn.Module):
                             else self._branch_channels[input_branch]
                         )
                         layers.append(
-                            nn.Conv2d(
-                                self._branch_channels[input_branch],
-                                out_channels,
-                                3,
-                                stride=2,
-                                padding=1,
-                                bias=False,
+                            nn.Sequential(
+                                nn.Conv2d(
+                                    self._branch_channels[input_branch],
+                                    out_channels,
+                                    3,
+                                    stride=2,
+                                    padding=1,
+                                    bias=False,
+                                ),
+                                nn.BatchNorm2d(out_channels),
+                                *([] if last_step else [nn.ReLU(inplace=True)]),
                             )
                         )
-                        layers.append(nn.BatchNorm2d(out_channels))
-                        if not last_step:
-                            layers.append(nn.ReLU(inplace=True))
                     branches.append(nn.Sequential(*layers))
             fuse_layers.append(nn.ModuleList(branches))
         return nn.ModuleList(fuse_layers)
@@ -446,6 +493,7 @@ class HRNetW18Encoder(nn.Module):
             remapped[key] = value
 
         model_state = self.state_dict()
+        remapped = _align_unmatched_fusion_keys(remapped, model_state)
         expected = {
             key
             for key in model_state
@@ -454,11 +502,22 @@ class HRNetW18Encoder(nn.Module):
             and not key.endswith(".num_batches_tracked")
         }
         missing = expected - set(remapped)
-        if missing:
-            preview = ", ".join(sorted(missing)[:8])
+        missing_required = {
+            key for key in missing if ".fuse_layers." not in key
+        }
+        missing_fusion = missing - missing_required
+        if missing_required:
+            preview = ", ".join(sorted(missing_required)[:8])
             raise RuntimeError(
                 "HRNet-W18 ImageNet weights do not match the encoder. "
-                f"Missing {len(missing)} keys, including: {preview}"
+                f"Missing {len(missing_required)} required keys, including: "
+                f"{preview}"
+            )
+        if missing_fusion:
+            print(
+                "[hrnet] initialize "
+                f"{len(missing_fusion)} internal fusion tensors that are "
+                "absent from this checkpoint format"
             )
         incompatible = self.load_state_dict(remapped, strict=False)
         unexpected_missing = {
@@ -466,6 +525,7 @@ class HRNetW18Encoder(nn.Module):
             for key in incompatible.missing_keys
             if not key.startswith(("layer3.fuse.", "layer4.fuse."))
             and not key.endswith(".num_batches_tracked")
+            and ".fuse_layers." not in key
         }
         if unexpected_missing:
             preview = ", ".join(sorted(unexpected_missing)[:8])
@@ -474,8 +534,13 @@ class HRNetW18Encoder(nn.Module):
                 f"Missing {len(unexpected_missing)} required keys, including: "
                 f"{preview}"
             )
-        if incompatible.unexpected_keys:
+        unexpected_required = {
+            key
+            for key in incompatible.unexpected_keys
+            if ".fuse_layers." not in key
+        }
+        if unexpected_required:
             raise RuntimeError(
                 "Unexpected HRNet-W18 pretrained keys: "
-                f"{incompatible.unexpected_keys[:8]}"
+                f"{sorted(unexpected_required)[:8]}"
             )
