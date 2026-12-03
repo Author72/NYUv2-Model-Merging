@@ -450,6 +450,8 @@ class HRNetW18Encoder(nn.Module):
             key
             for key in model_state
             if not key.startswith(("layer3.fuse.", "layer4.fuse."))
+            # Older official checkpoints do not store this BN counter.
+            and not key.endswith(".num_batches_tracked")
         }
         missing = expected - set(remapped)
         if missing:
@@ -459,6 +461,19 @@ class HRNetW18Encoder(nn.Module):
                 f"Missing {len(missing)} keys, including: {preview}"
             )
         incompatible = self.load_state_dict(remapped, strict=False)
+        unexpected_missing = {
+            key
+            for key in incompatible.missing_keys
+            if not key.startswith(("layer3.fuse.", "layer4.fuse."))
+            and not key.endswith(".num_batches_tracked")
+        }
+        if unexpected_missing:
+            preview = ", ".join(sorted(unexpected_missing)[:8])
+            raise RuntimeError(
+                "HRNet-W18 ImageNet weights were only partially loaded. "
+                f"Missing {len(unexpected_missing)} required keys, including: "
+                f"{preview}"
+            )
         if incompatible.unexpected_keys:
             raise RuntimeError(
                 "Unexpected HRNet-W18 pretrained keys: "
