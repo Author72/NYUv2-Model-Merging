@@ -18,39 +18,46 @@ HRNET_W18_WEIGHTS_URL = (
 )
 
 
-def _fusion_key_context(key):
+def _structural_key_context(key):
     parts = key.split(".")
-    if "fuse_layers" not in parts:
-        return None
-    index = parts.index("fuse_layers")
-    if index + 3 >= len(parts):
-        return None
-    try:
-        output_branch = int(parts[index + 1])
-        input_branch = int(parts[index + 2])
-    except ValueError:
-        return None
-    return (
-        tuple(parts[:index]),
-        output_branch,
-        input_branch,
-        parts[-1],
-    )
+    if "fuse_layers" in parts:
+        index = parts.index("fuse_layers")
+        if index + 3 >= len(parts):
+            return None
+        try:
+            output_branch = int(parts[index + 1])
+            input_branch = int(parts[index + 2])
+        except ValueError:
+            return None
+        return (
+            "fusion",
+            tuple(parts[:index]),
+            output_branch,
+            input_branch,
+            parts[-1],
+        )
+    if parts[0].startswith("transition") and len(parts) >= 3:
+        try:
+            branch = int(parts[1])
+        except ValueError:
+            return None
+        return ("transition", parts[0], branch, parts[-1])
+    return None
 
 
-def _align_unmatched_fusion_keys(checkpoint_state, model_state):
-    """Align legacy fusion key nesting using branch identity and tensor shape."""
+def _align_unmatched_structural_keys(checkpoint_state, model_state):
+    """Align legacy fusion/transition nesting using branch and tensor shape."""
     aligned = dict(checkpoint_state)
     consumed = set()
     for model_key, model_value in model_state.items():
-        context = _fusion_key_context(model_key)
+        context = _structural_key_context(model_key)
         if context is None or model_key in aligned:
             continue
         candidates = [
             (key, value)
             for key, value in checkpoint_state.items()
             if key not in model_state
-            and _fusion_key_context(key) == context
+            and _structural_key_context(key) == context
             and tuple(value.shape) == tuple(model_value.shape)
         ]
         if len(candidates) == 1:
@@ -383,23 +390,25 @@ class HRNetW18Encoder(nn.Module):
                     )
             else:
                 layer_channels = input_channels[-1]
-                downsample = []
+                downsample_steps = []
                 for step in range(index + 1 - len(input_channels)):
                     out_channels = (
                         channels
                         if step == index - len(input_channels)
                         else layer_channels
                     )
-                    downsample.extend([
-                        nn.Conv2d(
-                            layer_channels, out_channels, 3, stride=2,
-                            padding=1, bias=False,
-                        ),
-                        nn.BatchNorm2d(out_channels),
-                        nn.ReLU(inplace=True),
-                    ])
+                    downsample_steps.append(
+                        nn.Sequential(
+                            nn.Conv2d(
+                                layer_channels, out_channels, 3, stride=2,
+                                padding=1, bias=False,
+                            ),
+                            nn.BatchNorm2d(out_channels),
+                            nn.ReLU(inplace=True),
+                        )
+                    )
                     layer_channels = out_channels
-                layers.append(nn.Sequential(*downsample))
+                layers.append(nn.Sequential(*downsample_steps))
         return nn.ModuleList(layers)
 
     @staticmethod
@@ -493,7 +502,7 @@ class HRNetW18Encoder(nn.Module):
             remapped[key] = value
 
         model_state = self.state_dict()
-        remapped = _align_unmatched_fusion_keys(remapped, model_state)
+        remapped = _align_unmatched_structural_keys(remapped, model_state)
         expected = {
             key
             for key in model_state
