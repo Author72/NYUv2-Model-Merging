@@ -487,7 +487,15 @@ class HRNetW18Encoder(nn.Module):
             "bn2.": "stem.4.",
         }
         for key, value in state_dict.items():
-            if key.startswith(("classifier.", "last_layer.")):
+            if key.startswith(
+                (
+                    "classifier.",
+                    "last_layer.",
+                    "incre_modules.",
+                    "downsamp_modules.",
+                    "final_layer.",
+                )
+            ):
                 continue
             for official_prefix, local_prefix in stem_keys.items():
                 if key.startswith(official_prefix):
